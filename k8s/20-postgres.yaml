@@ -1,0 +1,72 @@
+# The one shared Postgres. This is a stateful data store, so it is not scaled -
+# it stays at a single replica and everyone connects to it. (In production you'd
+# use a managed database or a Postgres operator; a single pod is fine for a demo.)
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: postgres-data
+  namespace: chats
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 1Gi
+  # Uses the cluster's default StorageClass (minikube and Docker Desktop provide one),
+  # so the data survives pod restarts.
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres
+  namespace: chats
+  labels:
+    app: postgres
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate               # one ReadWriteOnce volume can't be mounted by two pods at once
+  selector:
+    matchLabels:
+      app: postgres
+  template:
+    metadata:
+      labels:
+        app: postgres
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16
+          envFrom:
+            - secretRef:
+                name: chats-postgres
+          env:
+            # Store data in a subdirectory so an empty volume's lost+found doesn't
+            # confuse Postgres' first-time initialization.
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          ports:
+            - containerPort: 5432
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "chat", "-d", "chats"]
+            periodSeconds: 5
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: postgres-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres                 # <- this name is the in-cluster hostname
+  namespace: chats
+spec:
+  selector:
+    app: postgres
+  ports:
+    - port: 5432
+      targetPort: 5432

@@ -1,0 +1,51 @@
+# HorizontalPodAutoscaler - the automatic version of scaling. It watches CPU usage
+# and adds/removes pods between min and max to hold the target utilization. This is
+# the "dynamically scale the pods" you asked about, done for you.
+#
+# Requires the metrics-server (it's what measures pod CPU):
+#   minikube addons enable metrics-server
+#   # Docker Desktop: kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml
+#
+# NOTE: once an HPA manages a Deployment, it owns the replica count - don't also set
+# it with `kubectl scale` (the HPA will just move it back). For manual scaling demos,
+# either skip this file or delete the HPA first.
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: chatservice
+  namespace: chats
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: chatservice
+  minReplicas: 2
+  maxReplicas: 6
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 60      # keep pods ~60% CPU; add pods when hotter
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: messagerouter
+  namespace: chats
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: messagerouter
+  minReplicas: 1
+  maxReplicas: 4
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70

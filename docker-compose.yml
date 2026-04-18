@@ -1,0 +1,244 @@
+# Compose stack for the chats application.
+#
+# Two ways to run it:
+#
+#   docker compose up -d
+#       Infra only (Postgres, Redis, RedisInsight, Jaeger). Run the Quarkus apps
+#       on the host in dev mode against this infra - the original workflow.
+#
+#   docker compose --profile apps up -d --build
+#       Full stack in containers: infra + chatservice + messagerouter + frontend,
+#       all built from source. The app services live behind the "apps" profile so
+#       the plain `up` above stays infra-only and never fights a host `quarkus:dev`
+#       for port 8080/8081.
+#
+#   docker compose --profile monitoring up -d
+#       Adds Prometheus + Grafana. They scrape each app's /q/metrics endpoint (by
+#       container name under `--profile apps`, or via host.docker.internal for host
+#       `quarkus:dev` nodes). Combine profiles, e.g.
+#       `docker compose --profile apps --profile monitoring up -d --build`.
+#
+# All chatservice nodes + messagerouter share one Postgres + Redis (required for
+# cross-node presence and persistence).
+#
+# Frontend http://localhost:8088, chatservice :8080, messagerouter :8081
+# Postgres :5432, Redis :6379, RedisInsight (Redis GUI) http://localhost:5540
+# Jaeger (trace UI) http://localhost:16686, OTLP gRPC :4317
+# Prometheus http://localhost:9090, Grafana http://localhost:3000 (anonymous admin)
+#
+# Shared config for the app nodes. Each node overrides only its id + host port; the
+# prometheus.* labels let Prometheus auto-discover every node (see monitoring/prometheus).
+x-chat-env: &chat-env
+  QUARKUS_DATASOURCE_DB_KIND: postgresql
+  QUARKUS_DATASOURCE_USERNAME: chat
+  QUARKUS_DATASOURCE_PASSWORD: chat
+  QUARKUS_DATASOURCE_JDBC_URL: jdbc:postgresql://postgres:5432/chats
+  QUARKUS_REDIS_HOSTS: redis://redis:6379
+  QUARKUS_OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4317
+  # The browser (a different origin) calls each node directly, so allow CORS.
+  QUARKUS_HTTP_CORS_ENABLED: "true"
+  QUARKUS_HTTP_CORS_ORIGINS: "/.*/"
+
+x-chat-labels: &chat-labels
+  prometheus.scrape: "true"
+  prometheus.job: "chatservice"
+  prometheus.port: "8080"
+
+x-router-env: &router-env
+  QUARKUS_REDIS_HOSTS: redis://redis:6379
+  QUARKUS_OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4317
+
+x-router-labels: &router-labels
+  prometheus.scrape: "true"
+  prometheus.job: "messagerouter"
+  prometheus.port: "8081"
+
+services:
+  postgres:
+    image: postgres:16
+    # Raised from the default 100 so the bigger per-node JDBC pool (50) x 2 nodes fits.
+    command: ["postgres", "-c", "max_connections=300"]
+    environment:
+      POSTGRES_DB: chats
+      POSTGRES_USER: chat
+      POSTGRES_PASSWORD: chat
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U chat -d chats"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # Redis GUI for browsing/querying the presence keys. Open http://localhost:5540
+  # and add a database with Host = redis, Port = 6379 (the compose service name).
+  redisinsight:
+    image: redis/redisinsight:latest
+    ports:
+      - "5540:5540"
+    volumes:
+      - redisinsight:/data
+    depends_on:
+      - redis
+
+  # Jaeger all-in-one: receives OTLP traces from the apps (dev exports to :4317)
+  # and serves the trace UI at http://localhost:16686.
+  jaeger:
+    image: jaegertracing/all-in-one:1.60
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports:
+      - "16686:16686"
+      - "4317:4317"
+      - "4318:4318"
+
+  # ----- application services (opt-in via `--profile apps`) -----
+
+  # chatservice nodes: terminate WebSockets, serve REST, own persistence. node-1 and
+  # node-2 are independent nodes sharing one Postgres + Redis - a real multi-node
+  # cluster. Add more by copying a block with a distinct CHAT_NODE_ID + host port;
+  # Prometheus auto-discovers it via the shared prometheus.* labels.
+  chatservice:
+    profiles: ["apps"]
+    build:
+      context: ./chatservice
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      <<: *chat-env
+      CHAT_NODE_ID: node-1
+    labels: *chat-labels
+    ports:
+      - "8080:8080"
+
+  chatservice-2:
+    profiles: ["apps"]
+    build:
+      context: ./chatservice
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      <<: *chat-env
+      CHAT_NODE_ID: node-2
+    labels: *chat-labels
+    ports:
+      - "8082:8080"
+
+  # Stateless cross-node event routers. No database; only read the Redis presence
+  # registry to decide where each event goes. Two competing consumers in group
+  # `routers` - each event is handled once; if one dies the other reclaims its work.
+  messagerouter:
+    profiles: ["apps"]
+    build:
+      context: ./messagerouter
+    depends_on:
+      redis:
+        condition: service_healthy
+    environment:
+      <<: *router-env
+      ROUTER_CONSUMER_ID: router-1
+    labels: *router-labels
+    ports:
+      - "8081:8081"
+
+  messagerouter-2:
+    profiles: ["apps"]
+    build:
+      context: ./messagerouter
+    depends_on:
+      redis:
+        condition: service_healthy
+    environment:
+      <<: *router-env
+      ROUTER_CONSUMER_ID: router-2
+    labels: *router-labels
+    ports:
+      - "8083:8081"
+
+  # Static Vue 3 UI served by nginx. Its Server field defaults to
+  # http://<host>:8080, i.e. the chatservice node mapped above.
+  frontend:
+    profiles: ["apps"]
+    build:
+      context: ./frontend
+    depends_on:
+      - chatservice
+    ports:
+      - "8088:80"
+
+  # ----- monitoring stack (opt-in via `--profile monitoring`) -----
+
+  # Read-only Docker API gateway. Exposes only the container/network list endpoints
+  # (everything else denied) so Prometheus can service-discover the app nodes without
+  # mounting the raw socket into Prometheus or running it as root.
+  dockerproxy:
+    profiles: ["monitoring"]
+    image: tecnativa/docker-socket-proxy:0.3.0
+    environment:
+      CONTAINERS: "1"
+      NETWORKS: "1"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+
+  # Scrapes /q/metrics on every chatservice node + messagerouter. Containerized nodes
+  # are auto-discovered via the docker proxy (by the prometheus.* labels); host
+  # `quarkus:dev` nodes via host.docker.internal. See monitoring/prometheus.
+  prometheus:
+    profiles: ["monitoring"]
+    image: prom/prometheus:v2.55.1
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.retention.time=7d"
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      - dockerproxy
+    ports:
+      - "9090:9090"
+
+  # Grafana with the Prometheus datasource + "Chat cluster overview" dashboard
+  # provisioned from monitoring/grafana. Anonymous access is enabled as Admin for
+  # a friction-free local demo - do not expose this publicly.
+  grafana:
+    profiles: ["monitoring"]
+    image: grafana/grafana:11.3.1
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: "Admin"
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_USERS_DEFAULT_THEME: "dark"
+      # Land straight on the provisioned dashboard instead of the empty Home page.
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: "/var/lib/grafana/dashboards/chat-overview.json"
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana:/var/lib/grafana
+    depends_on:
+      - prometheus
+    ports:
+      - "3000:3000"
+
+volumes:
+  pgdata: {}
+  redisinsight: {}
+  grafana: {}

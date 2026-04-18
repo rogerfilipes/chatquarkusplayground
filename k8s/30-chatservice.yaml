@@ -1,0 +1,93 @@
+# chatservice - the WebSocket/REST connection tier. this is the thing you scale:
+# each pod is one "node". Pods hold no durable state (all of it is in the shared
+# Postgres + Redis), so you can add/remove replicas freely and they cooperate
+# through Redis. No sticky sessions needed: a browser's WebSocket pins to one pod
+# for its lifetime, and cross-node delivery (via messagerouter) reaches users on
+# other pods.
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: chatservice
+  namespace: chats
+  labels:
+    app: chatservice
+spec:
+  replicas: 2                    # start with 2 nodes; scale up/down at will
+  selector:
+    matchLabels:
+      app: chatservice
+  template:
+    metadata:
+      labels:
+        app: chatservice
+    spec:
+      initContainers:
+        # Wait for Postgres to accept connections before starting, so Hibernate's
+        # startup schema update doesn't crash-loop the pod while the DB is still booting.
+        - name: wait-for-postgres
+          image: postgres:16
+          command: ['sh', '-c', 'until pg_isready -h postgres -U chat; do echo "waiting for postgres..."; sleep 2; done']
+      containers:
+        - name: chatservice
+          image: chats/chatservice:latest
+          imagePullPolicy: IfNotPresent      # use the locally-built image (see README)
+          ports:
+            - name: http
+              containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: chats-config
+          env:
+            # Each pod must have a UNIQUE, stable-for-its-lifetime node id, because the
+            # router addresses events to node:{id}. The pod's own name is perfect: unique
+            # per pod, and injected here by the Downward API. This is what makes scaling
+            # "just work" - no manual node numbering.
+            - name: CHAT_NODE_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: QUARKUS_DATASOURCE_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: chats-postgres
+                  key: POSTGRES_USER
+            - name: QUARKUS_DATASOURCE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: chats-postgres
+                  key: POSTGRES_PASSWORD
+          # Probes use the built-in SmallRye Health endpoints.
+          startupProbe:                        # give the JVM time to boot before liveness starts
+            httpGet: { path: /q/health/started, port: http }
+            periodSeconds: 2
+            failureThreshold: 30               # up to ~60s
+          livenessProbe:                       # restart the pod if it wedges
+            httpGet: { path: /q/health/live, port: http }
+            periodSeconds: 10
+          readinessProbe:                      # don't send traffic until Postgres + Redis are reachable
+            httpGet: { path: /q/health/ready, port: http }
+            periodSeconds: 10
+          resources:
+            requests: { cpu: "250m", memory: "256Mi" }   # requests are required for the HPA to work
+            limits: { cpu: "1", memory: "512Mi" }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: chatservice
+  namespace: chats
+  labels:
+    app: chatservice
+spec:
+  # LoadBalancer spreads new connections across all ready chatservice pods.
+  # On Docker Desktop this is reachable at localhost:8080 automatically; on
+  # minikube run `minikube tunnel` (see README). Switch to ClusterIP if you'd
+  # rather use `kubectl port-forward`.
+  type: LoadBalancer
+  selector:
+    app: chatservice
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http

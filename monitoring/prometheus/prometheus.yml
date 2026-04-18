@@ -1,0 +1,54 @@
+# Prometheus scrape config for the chat cluster.
+#
+# Each app exposes Micrometer metrics at /q/metrics on its own HTTP port, tagged with a
+# `node` label (chat.node.id / router.consumer.id) so Prometheus sums per-node series into
+# cluster totals. The default job auto-discovers the CONTAINERIZED nodes:
+#
+#   docker compose --profile apps --profile monitoring up
+#       ANY number of chatservice / messagerouter containers are discovered by the label
+#       prometheus.scrape=true and scraped at startup - add or copy a node and it just
+#       appears, no edits here. Prometheus reaches the Docker API through the read-only
+#       dockerproxy; each node is scraped exactly once (on its container IP).
+#
+# Running the apps on the HOST instead (quarkus:dev)? They aren't containers, so uncomment
+# the `chat-host` job at the bottom. (Leave it commented for the container workflow -
+# otherwise it would scrape the containers a SECOND time via their published host ports and
+# double-count every node.)
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  # ---- containerized nodes: auto-discovered, any count, scraped once each ----
+  - job_name: chat-docker
+    docker_sd_configs:
+      - host: tcp://dockerproxy:2375
+        refresh_interval: 10s
+    relabel_configs:
+      # keep only containers that opted in (chatservice / messagerouter)
+      - source_labels: [__meta_docker_container_label_prometheus_scrape]
+        regex: "true"
+        action: keep
+      # scrape the container's own IP on the port it advertised via the label
+      - source_labels: [__meta_docker_network_ip, __meta_docker_container_label_prometheus_port]
+        separator: ":"
+        target_label: __address__
+      # job = chatservice | messagerouter (from the label)
+      - source_labels: [__meta_docker_container_label_prometheus_job]
+        target_label: job
+      # instance = container name, so each node is a distinct target
+      - source_labels: [__meta_docker_container_name]
+        regex: "/(.*)"
+        target_label: instance
+      - target_label: __metrics_path__
+        replacement: /q/metrics
+
+  # ---- host-run dev nodes (quarkus:dev): UNCOMMENT when apps run on the host ----
+  # Do not enable together with the containerized apps - it double-scrapes them.
+  # - job_name: chat-host
+  #   metrics_path: /q/metrics
+  #   static_configs:
+  #     - targets:
+  #         - "host.docker.internal:8080"   # chatservice node 1
+  #         - "host.docker.internal:8082"   # chatservice node 2
+  #         - "host.docker.internal:8081"   # messagerouter

@@ -1,0 +1,33 @@
+# OPTIONAL - a reference Ingress, only useful if your cluster has an ingress
+# controller (e.g. ingress-nginx: `minikube addons enable ingress`). For the demo
+# you do not need this - the LoadBalancer Services already expose the frontend and
+# chatservice. Skip this file unless you specifically want host-based routing.
+#
+# Caveat: the frontend's Server field defaults to http://<host>:8080, so chatservice
+# must be reachable on port 8080 of whatever host the browser uses. A single-host,
+# path-based Ingress doesn't fit that default cleanly, so this only routes the
+# frontend; you'd point the UI's Server field at chatservice's own address.
+#
+# The annotations raise proxy timeouts so long-lived WebSocket connections aren't
+# cut off (ingress-nginx upgrades to WebSocket automatically).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: chats-frontend
+  namespace: chats
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: chats.localhost
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: frontend
+                port:
+                  number: 8088

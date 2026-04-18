@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <changeSet id="001-initial-schema" author="chatservice" objectQuotingStrategy="QUOTE_ONLY_RESERVED_WORDS">
+
+        <createTable tableName="users">
+            <column name="id" type="varchar(255)">
+                <constraints primaryKey="true" nullable="false"/>
+            </column>
+            <column name="displayName" type="varchar(255)"/>
+            <column name="lastSeenAt" type="timestamp(6) with time zone"/>
+        </createTable>
+
+        <createTable tableName="user_presence">
+            <column name="user_id" type="varchar(255)">
+                <constraints primaryKey="true" nullable="false"/>
+            </column>
+            <column name="selected_status" type="varchar(255)"/>
+            <column name="visible_status" type="varchar(255)"/>
+            <column name="updated_at" type="timestamp(6) with time zone"/>
+        </createTable>
+
+        <createTable tableName="conversations">
+            <column name="id" type="bigint" autoIncrement="true">
+                <constraints primaryKey="true" nullable="false"/>
+            </column>
+            <column name="type" type="varchar(255)"/>
+            <column name="name" type="varchar(255)"/>
+            <column name="createdAt" type="timestamp(6) with time zone"/>
+        </createTable>
+
+        <createTable tableName="conversation_members">
+            <column name="id" type="bigint" autoIncrement="true">
+                <constraints primaryKey="true" nullable="false"/>
+            </column>
+            <column name="conversationId" type="bigint"/>
+            <column name="userId" type="varchar(255)"/>
+        </createTable>
+        <addUniqueConstraint tableName="conversation_members"
+            columnNames="conversationId, userId" constraintName="uk_conversation_members_conv_user"/>
+
+        <createTable tableName="friendships">
+            <column name="id" type="bigint" autoIncrement="true">
+                <constraints primaryKey="true" nullable="false"/>
+            </column>
+            <column name="userId" type="varchar(255)"/>
+            <column name="friendId" type="varchar(255)"/>
+        </createTable>
+        <addUniqueConstraint tableName="friendships"
+            columnNames="userId, friendId" constraintName="uk_friendships_user_friend"/>
+
+        <createTable tableName="messages">
+            <column name="id" type="bigint" autoIncrement="true">
+                <constraints primaryKey="true" nullable="false"/>
+            </column>
+            <column name="conversationId" type="bigint"/>
+            <column name="senderId" type="varchar(255)"/>
+            <column name="content" type="varchar(4000)"/>
+            <column name="sentAt" type="timestamp(6) with time zone"/>
+        </createTable>
+
+        <createTable tableName="message_receipts">
+            <column name="id" type="bigint" autoIncrement="true">
+                <constraints primaryKey="true" nullable="false"/>
+            </column>
+            <column name="messageId" type="bigint"/>
+            <column name="userId" type="varchar(255)"/>
+            <column name="deliveredAt" type="timestamp(6) with time zone"/>
+            <column name="readAt" type="timestamp(6) with time zone"/>
+        </createTable>
+        <addUniqueConstraint tableName="message_receipts"
+            columnNames="messageId, userId" constraintName="uk_message_receipts_msg_user"/>
+
+    </changeSet>
+</databaseChangeLog>

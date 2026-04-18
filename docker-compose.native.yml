@@ -1,0 +1,207 @@
+# Full stack running chatservice + messagerouter as GraalVM native executables (no JVM),
+# with the SAME observability as the JVM compose (Jaeger + Prometheus + Grafana). Unlike
+# docker-compose.yml this file has no profiles - one `up` brings up everything.
+#
+# Build the native binaries first (on the host, compiled inside a Mandrel container so
+# no local GraalVM is needed), then bring the whole stack up:
+#
+#   ./mvnw package -Dnative -Dquarkus.native.container-build=true -DskipTests -pl messagerouter
+#   ./mvnw package -Dnative -Dquarkus.native.container-build=true -DskipTests -pl chatservice
+#   docker compose -f docker-compose.native.yml up -d --build
+#
+# The app images just COPY the pre-built target/*-runner into a micro base image, so the
+# `--build` step here is fast. Native services boot in tens of milliseconds.
+#
+# Run the plain `docker-compose.yml` (JVM) OR this one - they map the same host ports.
+#
+# Frontend http://localhost:8088, chatservice :8080/:8082, messagerouter :8081/:8083
+# Postgres :5432, Redis :6379, RedisInsight http://localhost:5540
+# Jaeger http://localhost:16686, Prometheus http://localhost:9090, Grafana http://localhost:3000
+
+x-chat-env: &chat-env
+  QUARKUS_DATASOURCE_DB_KIND: postgresql
+  QUARKUS_DATASOURCE_USERNAME: chat
+  QUARKUS_DATASOURCE_PASSWORD: chat
+  QUARKUS_DATASOURCE_JDBC_URL: jdbc:postgresql://postgres:5432/chats
+  QUARKUS_REDIS_HOSTS: redis://redis:6379
+  QUARKUS_OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4317
+  QUARKUS_HTTP_CORS_ENABLED: "true"
+  QUARKUS_HTTP_CORS_ORIGINS: "/.*/"
+
+x-chat-labels: &chat-labels
+  prometheus.scrape: "true"
+  prometheus.job: "chatservice"
+  prometheus.port: "8080"
+
+x-router-env: &router-env
+  QUARKUS_REDIS_HOSTS: redis://redis:6379
+  QUARKUS_OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4317
+
+x-router-labels: &router-labels
+  prometheus.scrape: "true"
+  prometheus.job: "messagerouter"
+  prometheus.port: "8081"
+
+services:
+  postgres:
+    image: postgres:16
+    # Raised from the default 100 so the bigger per-node JDBC pool (50) x 2 nodes fits.
+    command: ["postgres", "-c", "max_connections=300"]
+    environment:
+      POSTGRES_DB: chats
+      POSTGRES_USER: chat
+      POSTGRES_PASSWORD: chat
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U chat -d chats"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redisinsight:
+    image: redis/redisinsight:latest
+    ports:
+      - "5540:5540"
+    volumes:
+      - redisinsight:/data
+    depends_on:
+      - redis
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.60
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports:
+      - "16686:16686"
+      - "4317:4317"
+
+  # chatservice nodes as native executables - a real 2-node cluster (node-1, node-2).
+  chatservice:
+    build:
+      context: ./chatservice
+      dockerfile: src/main/docker/Dockerfile.native-micro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      <<: *chat-env
+      CHAT_NODE_ID: node-1
+    labels: *chat-labels
+    ports:
+      - "8080:8080"
+
+  chatservice-2:
+    build:
+      context: ./chatservice
+      dockerfile: src/main/docker/Dockerfile.native-micro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      <<: *chat-env
+      CHAT_NODE_ID: node-2
+    labels: *chat-labels
+    ports:
+      - "8082:8080"
+
+  # Stateless cross-node event routers as native executables (two competing consumers).
+  messagerouter:
+    build:
+      context: ./messagerouter
+      dockerfile: src/main/docker/Dockerfile.native-micro
+    depends_on:
+      redis:
+        condition: service_healthy
+    environment:
+      <<: *router-env
+      ROUTER_CONSUMER_ID: router-1
+    labels: *router-labels
+    ports:
+      - "8081:8081"
+
+  messagerouter-2:
+    build:
+      context: ./messagerouter
+      dockerfile: src/main/docker/Dockerfile.native-micro
+    depends_on:
+      redis:
+        condition: service_healthy
+    environment:
+      <<: *router-env
+      ROUTER_CONSUMER_ID: router-2
+    labels: *router-labels
+    ports:
+      - "8083:8081"
+
+  # Static Vue 3 UI (nginx). Its Server field defaults to http://<host>:8080.
+  frontend:
+    build:
+      context: ./frontend
+    depends_on:
+      - chatservice
+    ports:
+      - "8088:80"
+
+  # Read-only Docker API gateway so Prometheus can service-discover the app nodes
+  # without mounting the raw socket into Prometheus or running it as root.
+  dockerproxy:
+    image: tecnativa/docker-socket-proxy:0.3.0
+    environment:
+      CONTAINERS: "1"
+      NETWORKS: "1"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+
+  # Auto-discovers the native app nodes (by the prometheus.* labels) and scrapes /q/metrics.
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.retention.time=7d"
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      - dockerproxy
+    ports:
+      - "9090:9090"
+
+  # Grafana with the Prometheus datasource + "Chat cluster overview" dashboard provisioned.
+  grafana:
+    image: grafana/grafana:11.3.1
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: "Admin"
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_USERS_DEFAULT_THEME: "dark"
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana:/var/lib/grafana
+    depends_on:
+      - prometheus
+    ports:
+      - "3000:3000"
+
+volumes:
+  pgdata: {}
+  redisinsight: {}
+  grafana: {}

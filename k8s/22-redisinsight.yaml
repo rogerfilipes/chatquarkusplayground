@@ -1,0 +1,58 @@
+# RedisInsight - the Redis GUI, same as in docker-compose but running in the cluster
+# and exposed so you can browse the presence keys and the router:inbound stream.
+# It's a dev tool, so a single unscaled replica with no persistence is plenty.
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redisinsight
+  namespace: chats
+  labels:
+    app: redisinsight
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: redisinsight
+  template:
+    metadata:
+      labels:
+        app: redisinsight
+    spec:
+      containers:
+        - name: redisinsight
+          image: redis/redisinsight:latest
+          ports:
+            - name: http
+              containerPort: 5540
+          # No volume mounted: RedisInsight keeps its settings in the container's own
+          # /data, which resets when the pod restarts. Fine for a demo, and it avoids
+          # volume-permission fuss. Add a PVC + `securityContext.fsGroup: 1000` if you
+          # want the saved connection to persist.
+          readinessProbe:
+            tcpSocket: { port: http }
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket: { port: http }
+            periodSeconds: 10
+          resources:
+            requests: { cpu: "50m", memory: "128Mi" }
+            limits: { cpu: "500m", memory: "512Mi" }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redisinsight
+  namespace: chats
+  labels:
+    app: redisinsight
+spec:
+  # Exposed like the frontend: Docker Desktop maps it to localhost:5540; on minikube
+  # use `minikube tunnel` or `kubectl port-forward` (see README).
+  type: LoadBalancer
+  selector:
+    app: redisinsight
+  ports:
+    - name: http
+      port: 5540
+      targetPort: http

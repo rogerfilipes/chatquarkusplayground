@@ -1,0 +1,15 @@
+
+html, body, #app { height: 100%; margin: 0; }
+#app { display: flex; flex-direction: column; }
+
+.layout { flex: 1; display: grid; grid-template-columns: 260px 240px 1fr; min-height: 0; }
+.panel { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--bs-border-color); }
+.panel-scroll { flex: 1; overflow-y: auto; }
+
+.messages { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: .4rem; }
+.bubble { max-width: 70%; padding: .4rem .65rem; border-radius: .9rem; }
+.bubble.mine { align-self: flex-end; }
+
+.avatar { width: 36px; height: 36px; border-radius: 50%; flex: 0 0 auto;
+  display: flex; align-items: center; justify-content: center; color: #fff; font-weight: 700; font-size: 13px; }
+.dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex: 0 0 auto; }

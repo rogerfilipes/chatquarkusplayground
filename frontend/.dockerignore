@@ -1,0 +1,3 @@
+# Only the static assets are copied into the nginx image.
+pom.xml
+README.md

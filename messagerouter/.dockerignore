@@ -1,0 +1,6 @@
+# Keep the build context small. The JVM Dockerfile rebuilds from source; the native
+# Dockerfiles COPY the pre-built target/*-runner, so let just that through.
+target/*
+!target/*-runner
+.idea/
+*.iml

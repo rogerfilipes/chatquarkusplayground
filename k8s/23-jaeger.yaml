@@ -1,0 +1,72 @@
+# Jaeger all-in-one - receives OTLP traces from the apps and serves the trace UI.
+# Same component as in docker-compose. It's a dev tool (in-memory trace storage,
+# single replica), exposed so you can open the UI in a browser.
+#
+# The apps send spans to jaeger:4317 (OTLP gRPC) - see QUARKUS_OTEL_* in 10-config.yaml
+# (chatservice) and 31-messagerouter.yaml. The full path
+#   router.publish -> router.route -> node.deliver
+# shows up as one distributed trace spanning both services.
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: jaeger
+  namespace: chats
+  labels:
+    app: jaeger
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: jaeger
+  template:
+    metadata:
+      labels:
+        app: jaeger
+    spec:
+      containers:
+        - name: jaeger
+          image: jaegertracing/all-in-one:1.60
+          env:
+            - name: COLLECTOR_OTLP_ENABLED    # turn on the OTLP receivers (4317/4318)
+              value: "true"
+          ports:
+            - name: ui
+              containerPort: 16686
+            - name: otlp-grpc
+              containerPort: 4317
+            - name: otlp-http
+              containerPort: 4318
+          readinessProbe:
+            httpGet: { path: /, port: ui }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /, port: ui }
+            periodSeconds: 10
+          resources:
+            requests: { cpu: "100m", memory: "256Mi" }
+            limits: { cpu: "1", memory: "768Mi" }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: jaeger
+  namespace: chats
+  labels:
+    app: jaeger
+spec:
+  # LoadBalancer so the UI (16686) is reachable. The apps reach the collector
+  # internally via this Service's ClusterIP as jaeger:4317, regardless of type.
+  type: LoadBalancer
+  selector:
+    app: jaeger
+  ports:
+    - name: ui
+      port: 16686
+      targetPort: ui
+    - name: otlp-grpc
+      port: 4317
+      targetPort: otlp-grpc
+    - name: otlp-http
+      port: 4318
+      targetPort: otlp-http

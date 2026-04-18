@@ -1,0 +1,7 @@
+# A namespace is just a folder that groups all of this app's objects together,
+# so `kubectl ... -n chats` scopes commands to it and `kubectl delete namespace chats`
+# tears the whole thing down in one go.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: chats
